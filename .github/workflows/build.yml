@@ -114,10 +114,13 @@ jobs:
       - name: Compile installer
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
 
+      # Only a version tag publishes. A manual run (workflow_dispatch) from a
+      # branch tests and builds but never touches a release.
       - name: Publish installer to the Release
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
+          tag_name: ${{ github.ref_name }}
           files: installer/Blueforge-One-Sync-Setup.exe
           draft: false
 
@@ -176,8 +179,9 @@ jobs:
             "Blueforge-One-Sync.dmg"
 
       - name: Publish dmg to the Release
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
+          tag_name: ${{ github.ref_name }}
           files: Blueforge-One-Sync.dmg
           draft: false
