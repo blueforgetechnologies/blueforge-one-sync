@@ -9,7 +9,10 @@ Robustness:
   - one bad cycle never kills the thread (caught + surfaced as ERROR/OFFLINE);
   - network/connection failures downgrade to OFFLINE and retry with backoff;
   - a watchdog observer (if available) makes local edits sync near-instantly,
-    otherwise we fall back to interval polling.
+    otherwise we fall back to interval polling;
+  - a big delete is held (engine.DeleteGuard): the menu shows it with "Delete
+    them" / "Keep them", and the answer is applied here, on this thread;
+  - a rotated sign-in token is saved the moment the server issues it.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from typing import Callable, Optional
 
 from .api import ApiError, AuthError, SessionExpired, SupabaseClient
 from .config import Config, app_dir
-from .engine import SyncEngine
+from .engine import DeleteGuard, NeedsYou, Offline, Stopped, SyncEngine
 from . import runtime
 
 
@@ -46,6 +49,14 @@ class SyncWorker(threading.Thread):
         # carries a different one (the person signed in again).
         self._signed_out = False
         self._dead_token: Optional[str] = None
+        # The big-delete memory outlives each engine (rebuilt after a
+        # network drop), so deletes spread over a flaky hour still add up.
+        self._guard = DeleteGuard()
+        self._answer: Optional[bool] = None   # the person's held-delete answer
+        self._held_told = 0                   # the held count last notified
+        self._needs_you_told = ""            # the stop message last notified
+        self._observer = None
+        self._watch_missing = False           # the folder was missing at bind time
 
     # ---- external controls -------------------------------------------------
     def request_sync_now(self) -> None:
@@ -65,6 +76,12 @@ class SyncWorker(threading.Thread):
 
     def stop(self) -> None:
         self._stopev.set()
+        self._wake.set()
+
+    def answer_held(self, remove: bool) -> None:
+        """The person answered the big-delete question in the menu.
+        remove=True deletes what was held; False keeps every file."""
+        self._answer = bool(remove)
         self._wake.set()
 
     # ---- logging -----------------------------------------------------------
@@ -91,11 +108,20 @@ class SyncWorker(threading.Thread):
             return None
         self.state.set_config(cfg.tenant_name or "", cfg.local_folder or "", cfg.email or "")
         client = SupabaseClient(refresh_token=cfg.refresh_token)
+        client.on_rotate = self._save_token
         client.refresh()
-        if client.refresh_token and client.refresh_token != cfg.refresh_token:
-            cfg.refresh_token = client.refresh_token
+        engine = SyncEngine(cfg, client, log=self._log, on_progress=self._progress,
+                            guard=self._guard)
+        engine.should_stop = lambda: self._stopev.is_set() or self._paused.is_set()
+        return engine
+
+    def _save_token(self, token: str) -> None:
+        """Supabase hands out a new refresh token on each use and ends the
+        session if an old one is used again: save it at once."""
+        cfg = Config.load()
+        if cfg.refresh_token != token:
+            cfg.refresh_token = token
             cfg.save()
-        return SyncEngine(cfg, client, log=self._log, on_progress=self._progress)
 
     def _progress(self, phase: str, done: int, total: int) -> None:
         if phase == "start":
@@ -110,6 +136,7 @@ class SyncWorker(threading.Thread):
         self.state.set_status(runtime.STARTING, "Starting…")
 
         observer = self._start_watchdog()
+        self._observer = observer
         interval = 60
         backoff = 5
         last_poll = 0.0
@@ -177,33 +204,88 @@ class SyncWorker(threading.Thread):
                 except Exception:
                     pass
 
+    def _apply_answer(self) -> None:
+        answer, self._answer = self._answer, None
+        if answer is None or self._engine is None:
+            return
+        n = self._guard.count()
+        self._engine.release_held(answer)
+        self._log(f"[guard] the person chose to {'delete' if answer else 'keep'} "
+                  f"{n} held file(s)")
+        self.state.set_held(0, 0)
+        self._held_told = 0
+
     def _run_one_pass(self) -> None:
+        self._apply_answer()
         self.state.set_status(runtime.SYNCING, "Syncing…")
         try:
             stats = self._engine.sync_once()
-        except (ApiError,) as e:
+        except Stopped:
+            self.state.set_status(runtime.PAUSED if self._paused.is_set()
+                                  else runtime.IDLE)
+            return
+        except Offline as e:
             self.state.set_status(runtime.OFFLINE, "Waiting for connection")
             self._log(f"[offline] {e}")
             self._engine = None  # rebuild (token/network) next loop
+            return
+        except NeedsYou as e:
+            self.state.set_needs_you(e.message)
+            self.state.set_status(runtime.ERROR, e.message)
+            self._log(f"[needs-you] {e.message}")
+            if self._needs_you_told != e.message:
+                self._notify("Blueforge One Sync", e.message)
+            self._needs_you_told = e.message
+            return
+        except SessionExpired as e:
+            self._log(f"[auth] {e}")
+            self._engine = None
+            self._mark_signed_out()
             return
         except AuthError as e:
             self.state.set_status(runtime.ERROR, "Please sign in again")
             self._log(f"[auth] {e}")
             self._engine = None
             return
+        except ApiError as e:
+            self.state.set_status(runtime.OFFLINE, "Waiting for connection")
+            self._log(f"[offline] {e}")
+            self._engine = None  # rebuild (token/network) next loop
+            return
         except Exception as e:
-            self.state.set_status(runtime.ERROR, "Sync error — see log")
+            self.state.set_status(runtime.ERROR, "Sync error. See the log.")
             self._log(f"[error] {e}")
             return
 
+        self.state.set_needs_you("")
+        self._needs_you_told = ""
+        if self._watch_missing:
+            self._rebind_watchdog(self._observer)
         self.state.record_sync(stats)
+        held = self._guard.held
+        self.state.set_held(len(held.get("local", [])), len(held.get("remote", [])))
         self._maybe_notify(stats)
-        if stats.errors:
+        n_held = self._guard.count()
+        if n_held:
+            self.state.set_status(runtime.ERROR,
+                                  f"{n_held:,} deletes held for you")
+        elif stats.errors:
             self.state.set_status(runtime.ERROR, f"{len(stats.errors)} file(s) had errors")
         else:
             self.state.set_status(runtime.IDLE, "Up to date")
 
     def _maybe_notify(self, stats) -> None:
+        n_held = self._guard.count()
+        if n_held and n_held != self._held_told:
+            self._held_told = n_held
+            self._notify(
+                "Blueforge One Sync",
+                f"{n_held:,} files would be deleted at once, so they are held. "
+                "Click the Blueforge One Sync icon to delete them or keep them.")
+        elif not n_held:
+            self._held_told = 0
+        for note in list(getattr(stats, "notes", []) or [])[:2]:
+            self._notify("Blueforge One Sync", note)
         moved = (stats.uploaded + stats.downloaded
                  + stats.deleted_local + stats.deleted_remote)
         if stats.conflicts:
@@ -247,8 +329,14 @@ class SyncWorker(threading.Thread):
                 observer.unschedule_all()
             except Exception:
                 pass
-            folder = self._engine.cfg.local_folder
-            Path(folder).mkdir(parents=True, exist_ok=True)
+            folder = str(self._engine.local_root)
+            if not Path(folder).is_dir():
+                # Never make the folder here: a missing one (a drive not
+                # plugged in) is the engine's to report, without deleting.
+                self._log(f"[watch] {folder} is missing; polling until it is back")
+                self._watch_missing = True
+                return
+            self._watch_missing = False
             observer.schedule(_H(), folder, recursive=True)
             if not observer.is_alive():
                 observer.start()

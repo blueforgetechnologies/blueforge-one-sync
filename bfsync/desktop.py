@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import sys
 
-from .config import Config, config_path, state_path
+from .config import Config, config_path, forget_workspace
 from . import runtime
 
 
@@ -166,10 +166,7 @@ def _logout() -> None:
     except FileNotFoundError:
         pass
     if tid:
-        try:
-            state_path(tid).unlink()
-        except FileNotFoundError:
-            pass
+        forget_workspace(tid)
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +227,19 @@ def selftest() -> int:
         st.set_status(runtime.SYNCING, "x")
         assert st.status_label()
 
+    def _trash():
+        # Files removed by sync go to the Recycle Bin / Trash through this.
+        import send2trash  # noqa: F401
+        from send2trash import send2trash as _s2t  # noqa: F401
+
+    def _engine():
+        from . import engine, ignore
+        assert engine.conflict_name("v1.2/notes", n=1).startswith("v1.2/notes (conflict ")
+        assert engine.numbered_name("A/Invoice.pdf", 2) == "A/Invoice-2.pdf"
+        assert ignore.ignored("Docs/~$Report.docx") and not ignore.ignored("Docs/Report.docx")
+        g = engine.DeleteGuard()
+        assert g.count() == 0
+
     def _tk_construct():
         # Build a hidden Tk root and destroy it — proves tkinter is present and
         # works on this OS without showing anything. Skipped on headless Linux.
@@ -247,6 +257,8 @@ def selftest() -> int:
     check("autostart pathing", _autostart_paths)
     check("sidebar stack + icon asset", _sidebar_stack)
     check("runtime state", _runtime)
+    check("Trash support", _trash)
+    check("sync engine", _engine)
     check("tkinter construct", _tk_construct)
 
     _emit("SELFTEST " + ("PASS" if ok else "FAIL"))

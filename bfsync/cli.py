@@ -4,6 +4,8 @@ Commands:
   bfsync login              authenticate (email + password), store refresh token
   bfsync setup              pick a workspace + local folder
   bfsync sync               run one sync pass and exit
+                            (--allow-deletes / --keep-deleted answer a held
+                            big delete; exit code 3 = deletes are held)
   bfsync watch              loop forever (watchdog if available, else polling)
   bfsync status             show current configuration
   bfsync logout             remove stored credentials + config
@@ -23,8 +25,8 @@ from typing import Optional
 
 from . import __version__
 from .api import AuthError, SupabaseClient
-from .config import Config, config_path, state_path
-from .engine import SyncEngine
+from .config import Config, config_path, forget_workspace
+from .engine import NeedsYou, Offline, SyncEngine
 
 
 def _log(msg: str) -> None:
@@ -34,11 +36,15 @@ def _log(msg: str) -> None:
 def _client_from_config(cfg: Config) -> SupabaseClient:
     """Build a client with a fresh access token from the stored refresh token."""
     client = SupabaseClient(refresh_token=cfg.refresh_token)
-    client.refresh()
-    # Persist the possibly-rotated refresh token.
-    if client.refresh_token and client.refresh_token != cfg.refresh_token:
-        cfg.refresh_token = client.refresh_token
+
+    def _save(token: str) -> None:
+        # Saved the moment it rotates: the server ends the session if an
+        # old token is used again.
+        cfg.refresh_token = token
         cfg.save()
+
+    client.on_rotate = _save
+    client.refresh()
     return client
 
 
@@ -132,11 +138,38 @@ def build_engine(cfg: Optional[Config] = None) -> Optional[SyncEngine]:
     return SyncEngine(cfg, client, log=_log)
 
 
-def run_sync() -> int:
+def _held_line(engine: SyncEngine) -> str:
+    h = engine.guard.held
+    return (f"{len(h.get('local', []))} file(s) here and {len(h.get('remote', []))} "
+            "in the cloud would be deleted at once, so they are held.")
+
+
+def run_sync(allow_deletes: bool = False, keep_deleted: bool = False) -> int:
+    """One pass. 0 = done, 2 = some files had errors, 3 = a big delete is
+    held (run again with --allow-deletes or --keep-deleted), 4 = offline,
+    5 = something only the person can fix (message printed)."""
     engine = build_engine()
     if not engine:
         return 1
-    stats = engine.sync_once()
+    try:
+        if allow_deletes:
+            engine.guard.allow_once = True
+        stats = engine.sync_once()
+        if keep_deleted and engine.guard.count():
+            _log("[guard] keeping every held file; sending them back")
+            engine.release_held(False)
+            stats = engine.sync_once()
+    except Offline as e:
+        _log(f"[offline] {e}")
+        return 4
+    except NeedsYou as e:
+        _log(f"[needs-you] {e.message}")
+        return 5
+    if engine.guard.count():
+        _log("[guard] " + _held_line(engine) +
+             " Run `bfsync sync --allow-deletes` to delete them (they go to the "
+             "Trash) or `bfsync sync --keep-deleted` to keep them.")
+        return 3
     return 0 if not stats.errors else 2
 
 
@@ -176,6 +209,13 @@ def run_watch() -> int:
                 last_remote_poll = now
                 try:
                     engine.sync_once()
+                    if engine.guard.count():
+                        _log("[guard] " + _held_line(engine) + " Stop this and run "
+                             "`bfsync sync --allow-deletes` or `--keep-deleted`.")
+                except Offline as e:
+                    _log(f"[watch] offline, trying again later: {e}")
+                except NeedsYou as e:
+                    _log(f"[watch] {e.message}")
                 except Exception as e:
                     _log(f"[watch] cycle error: {e}")
             time.sleep(2)
@@ -231,10 +271,7 @@ def run_logout() -> int:
         except FileNotFoundError:
             pass
     if tid:
-        try:
-            Path(state_path(tid)).unlink()
-        except FileNotFoundError:
-            pass
+        forget_workspace(tid)
     _log("Logged out. Stored credentials and config removed.")
     return 0
 
@@ -258,7 +295,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interval", type=int)
     sp.add_argument("--non-interactive", action="store_true")
 
-    sub.add_parser("sync", help="run one sync pass")
+    syp = sub.add_parser("sync", help="run one sync pass")
+    syg = syp.add_mutually_exclusive_group()
+    syg.add_argument("--allow-deletes", action="store_true",
+                     help="go ahead with a big delete that was held")
+    syg.add_argument("--keep-deleted", action="store_true",
+                     help="keep every file of a big delete that was held")
     sub.add_parser("watch", help="keep syncing on an interval")
     sub.add_parser("status", help="show current configuration")
     sub.add_parser("logout", help="remove stored credentials + config")
@@ -285,7 +327,8 @@ def main(argv=None) -> int:
             non_interactive=args.non_interactive,
         )
     if cmd == "sync":
-        return run_sync()
+        return run_sync(allow_deletes=args.allow_deletes,
+                        keep_deleted=args.keep_deleted)
     if cmd == "watch":
         return run_watch()
     if cmd == "status":

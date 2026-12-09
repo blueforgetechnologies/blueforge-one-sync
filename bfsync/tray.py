@@ -130,6 +130,40 @@ class Tray:
         def needs_signin(_item):
             return bool(self.state.snapshot().get("needs_signin"))
 
+        # Big deletes held for the person (see engine.DeleteGuard).
+        def held_count() -> int:
+            s = self.state.snapshot()
+            return int(s.get("held_local") or 0) + int(s.get("held_remote") or 0)
+
+        def has_held(_item):
+            return held_count() > 0
+
+        def held_text(_item):
+            s = self.state.snapshot()
+            here, there = int(s.get("held_local") or 0), int(s.get("held_remote") or 0)
+            if here and there:
+                return (f"{here + there:,} files would be deleted ({here:,} here, "
+                        f"{there:,} in the cloud). Held for you.")
+            if there:
+                return f"{there:,} files would be deleted in the cloud. Held for you."
+            return f"{here:,} files would be deleted on this computer. Held for you."
+
+        def do_delete_held(icon, item):
+            self.worker.answer_held(True)
+            self.state.set_held(0, 0)
+            icon.update_menu()
+
+        def do_keep_held(icon, item):
+            self.worker.answer_held(False)
+            self.state.set_held(0, 0)
+            icon.update_menu()
+
+        def needs_you(_item):
+            return bool(self.state.snapshot().get("needs_you"))
+
+        def needs_you_text(_item):
+            return str(self.state.snapshot().get("needs_you") or "")
+
         def do_signin(icon, item):
             self.pending = "signin"
             icon.stop()
@@ -147,6 +181,10 @@ class Tray:
             Item(workspace_text, None, enabled=False),
             Item(status_text, None, enabled=False),
             Item("Sign in again…", do_signin, visible=needs_signin),
+            Item(needs_you_text, None, enabled=False, visible=needs_you),
+            Item(held_text, None, enabled=False, visible=has_held),
+            Item("Delete them (they go to the Trash)", do_delete_held, visible=has_held),
+            Item("Keep them", do_keep_held, visible=has_held),
             Menu.SEPARATOR,
             Item("Sync now", do_sync),
             Item("Pause syncing", do_pause, checked=is_paused),

@@ -1,6 +1,7 @@
 # Core runtime dependencies for the sync engine.
 requests>=2.31.0
 watchdog>=3.0.0        # instant local change detection (optional; polling fallback)
+send2trash>=1.8.0      # files removed by sync go to the Recycle Bin / Trash
 
 # --- Phase 2: the desktop tray app (GUI) ---
 pystray>=0.19.5        # system tray / menu-bar icon

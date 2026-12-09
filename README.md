@@ -19,6 +19,16 @@ itself every time you log in.
   change a file in the cloud and it downloads. Delete on one side and the delete
   is mirrored. Instant on local edits (file-watcher), plus a safety poll of the
   cloud.
+- **Nothing is erased by sync.** An edit makes a new version in the cloud and the
+  old one goes to the cloud **Trash** (restorable). A file removed on your
+  computer by sync goes to the **Recycle Bin / Trash**, never straight away.
+- **Big deletes wait for you.** More than 50 deletes within ten minutes, or one
+  side suddenly looking empty (a drive unplugged, the folder moved), are held:
+  the tray menu asks *Delete them* or *Keep them*.
+- **Renames stay renames.** A file or folder renamed or moved on either side is
+  renamed on the other, not downloaded or uploaded again.
+- **Temp files stay home.** Office lock files (`~$…`), `.~lock…#`, `*.tmp`,
+  half-finished downloads, `Thumbs.db`, `.DS_Store` and the like are never uploaded.
 - **Lives in your file-manager sidebar.** Setup adds a branded **Blueforge One**
   entry to the File Explorer navigation pane (Windows) / Finder sidebar (Mac),
   with the cloud logo — exactly like Dropbox and OneDrive. On Windows this is a
@@ -29,8 +39,9 @@ itself every time you log in.
 - **Handles conflicts safely.** If the same file changes in both places at once,
   it keeps **both** copies (one renamed `… (conflict <date-time>)`) so nothing is
   ever lost.
-- **Big files welcome.** Streams files up to 500 MB straight from disk without
-  eating your memory.
+- **Big files welcome.** Streams files up to 5 GB (the cloud's limit per file)
+  straight from disk without eating your memory. Downloads land in a private
+  folder first and are moved into place only when complete.
 - **Native notifications.** A toast when a batch syncs or a conflict is kept.
 - **Secure.** Your password is never stored — only a refreshable login token in a
   protected file on your own machine.
@@ -96,16 +107,21 @@ python -m bfsync logout
 | `selftest` | Confirm the tray + Pillow + tkinter + autostart stack loads on this OS. |
 | `login`    | Sign in with email + password; stores only a refresh token. |
 | `setup`    | Choose which workspace to sync and which local folder to use. |
-| `sync`     | Run exactly one sync pass, then exit. |
+| `sync`     | Run exactly one sync pass, then exit (0 done, 2 errors, 3 deletes held, 4 offline, 5 needs you). `--allow-deletes` / `--keep-deleted` answer held deletes. |
 | `watch`    | Keep syncing: instant local detection (watchdog) + cloud poll. |
 | `status`   | Print the current configuration. |
-| `logout`   | Delete the stored config, tokens, and local state manifest. |
+| `logout`   | Sign out: forget the stored sign-in and what this computer knew about the workspace. Your files are never touched. |
 
 ### Where things live
 
 - `~/.blueforge-one-sync/config.json` — your settings + refresh token
   (permissions locked to you; **never** committed).
-- `~/.blueforge-one-sync/state-<workspace-id>.json` — the sync manifest.
+- `~/.blueforge-one-sync/state-<workspace-id>.json` — the sync manifest
+  (plus `folders-…` and `sync-…`, which remember the folders and which local
+  folder was synced).
+- `~/.blueforge-one-sync/partial/`: downloads in progress (never in your folder).
+- `~/.blueforge-one-sync/removed/`: only if the Recycle Bin / Trash cannot be
+  used: files sync removed, kept here by date.
 - `~/.blueforge-one-sync/sync.log` — a rolling log of what synced (handy for
   support).
 - Run-at-login entry:
@@ -122,10 +138,20 @@ against the last-known **manifest**:
 
 - New locally, not in cloud → **upload**
 - New in cloud, not local → **download**
-- Changed only locally → **upload**
-- Changed only in cloud → **download**
+- New on **both** sides with one name → the contents are compared: the same file
+  is kept once, different files are both kept
+- Changed only locally → **upload** a new version (the old one goes to the cloud Trash)
+- Changed only in cloud → **download** (to a private folder first, then moved in)
 - Changed in **both** → **conflict**: keep both copies
-- Deleted on one side (was previously synced) → mirror the **delete**
+- Renamed or moved on one side → **rename** on the other (nothing re-sent)
+- Deleted on one side (was previously synced) → mirror the **delete** to the
+  Trash / Recycle Bin; a file is only removed here when the cloud confirms, file
+  by file, that it is really gone
+- More than 50 deletes in ten minutes, or one side suddenly empty → **held** for you
+
+The cloud list is read in pages by row id, so a workspace of any size is read
+completely; a file still being written (changed in the last few seconds) waits
+for the next pass.
 
 Conservative and correct over clever — it never guesses in a way that could lose
 your data.
@@ -140,6 +166,7 @@ cloud-sync/
 │   ├── api.py                  # direct Supabase Auth + Storage HTTPS client
 │   ├── config.py               # config + state manifest persistence
 │   ├── engine.py               # two-way reconciliation logic
+│   ├── ignore.py               # temp / lock / system files never synced
 │   ├── runtime.py              # shared thread-safe app state
 │   ├── worker.py               # background sync thread (pause/resume/sync-now)
 │   ├── wizard.py               # tkinter first-run wizard + status window
@@ -147,6 +174,7 @@ cloud-sync/
 │   ├── autostart.py            # run-at-login, per OS
 │   ├── desktop.py              # the tray-app orchestrator (main thread)
 │   └── cli.py                  # login / setup / sync / watch / app / selftest
+├── tests/                      # break-it tests (python -m unittest discover -s tests -v)
 ├── bfsync_gui.py               # PyInstaller entry for the windowed app
 ├── bfsync_main.py              # PyInstaller entry for the CLI binary
 ├── requirements.txt

@@ -4,7 +4,10 @@ All state lives under ~/.blueforge-one-sync/ :
   - config.json                 : {email, refresh_token, tenant_id, tenant_name,
                                     local_folder, interval_seconds, remote_root}
   - state-<tenant_id>.json      : manifest mapping relpath -> {size, mtime,
-                                    remote_updated_at}
+                                    remote_updated_at, id, ino}
+  - folders-<tenant_id>.json    : folders known on both sides {path: {id, ino}}
+  - sync-<tenant_id>.json       : which local folder was synced last
+  - partial/                    : downloads until complete (engine.work_dir)
 
 We NEVER store the plaintext password. Only the Supabase refresh_token is kept,
 which lets us mint fresh access tokens without re-prompting.
@@ -36,12 +39,37 @@ def state_path(tenant_id: str) -> Path:
     return app_dir() / f"state-{tenant_id}.json"
 
 
+def forget_workspace(tenant_id: str) -> None:
+    """Sign-out: drop what this computer knew about a workspace (the file
+    list, the folder list, which folder was synced). Never touches files."""
+    d = app_dir()
+    for name in (f"state-{tenant_id}.json", f"folders-{tenant_id}.json",
+                 f"sync-{tenant_id}.json"):
+        try:
+            (d / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
 def _atomic_write(path: Path, data: str) -> None:
     """Write to a temp file in the same dir then rename, so a crash mid-write
     never corrupts the file."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(data, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        # Windows: a virus scanner or indexer can hold the file for a
+        # moment. Try again briefly rather than lose the save.
+        import time
+        for _ in range(10):
+            time.sleep(0.2)
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                continue
+        raise
 
 
 class Config:

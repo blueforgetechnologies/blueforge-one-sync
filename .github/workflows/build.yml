@@ -31,6 +31,9 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      - name: Sync engine tests on real Windows
+        run: python -m unittest discover -s tests -v
+
       - name: Selftest the GUI stack on real Windows
         run: python bfsync_gui.py selftest
 
@@ -41,6 +44,7 @@ jobs:
           --add-data "bfsync/assets;bfsync/assets"
           --collect-submodules pystray
           --collect-submodules watchdog
+          --collect-submodules send2trash
           --hidden-import PIL --hidden-import PIL.Image --hidden-import PIL.ImageDraw
           --hidden-import tkinter
           bfsync_gui.py
@@ -51,6 +55,7 @@ jobs:
           --icon "bfsync/assets/blueforge.ico"
           --add-data "bfsync/assets;bfsync/assets"
           --collect-submodules watchdog
+          --collect-submodules send2trash
           bfsync_main.py
 
       - name: Smoke test the frozen binaries
@@ -71,7 +76,7 @@ jobs:
           [Setup]
           AppId={{4E7A1B9C-8D2F-4C5E-A3B7-0FB1UEF0RGE1}}
           AppName={#MyApp}
-          AppVersion=1.0.0
+          AppVersion=__VERSION__
           AppPublisher=Blueforge Technologies
           DefaultDirName={autopf}\Blueforge One Sync
           DefaultGroupName=Blueforge One Sync
@@ -98,6 +103,9 @@ jobs:
           [Run]
           Filename: "{app}\{#MyExe}"; Description: "Start Blueforge One Sync now"; Flags: nowait postinstall skipifsilent
           '@
+          $ver = "0.0.0"
+          if ("${{ github.ref_type }}" -eq "tag") { $ver = "${{ github.ref_name }}".TrimStart("v") }
+          $iss = $iss.Replace("__VERSION__", $ver)
           Set-Content -Path "installer.iss" -Value $iss -Encoding utf8
 
       - name: Install Inno Setup
@@ -131,6 +139,9 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      - name: Sync engine tests on real macOS
+        run: python -m unittest discover -s tests -v
+
       - name: Selftest the GUI stack on real macOS
         run: python bfsync_gui.py selftest
 
@@ -140,6 +151,7 @@ jobs:
           --add-data "bfsync/assets:bfsync/assets"
           --collect-submodules pystray
           --collect-submodules watchdog
+          --collect-submodules send2trash
           --hidden-import PIL --hidden-import PIL.Image --hidden-import PIL.ImageDraw
           bfsync_gui.py
 
@@ -148,6 +160,7 @@ jobs:
           pyinstaller --onefile --name bfsync
           --add-data "bfsync/assets:bfsync/assets"
           --collect-submodules watchdog
+          --collect-submodules send2trash
           bfsync_main.py
 
       - name: Smoke test the CLI binary

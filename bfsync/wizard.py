@@ -90,7 +90,10 @@ def _run_async(root, fn, on_done):
             res = fn()
             root.after(0, lambda: on_done(res, None))
         except Exception as e:  # noqa: BLE001
-            root.after(0, lambda: on_done(None, e))
+            # Bind the error now: Python clears `e` when this block ends, so
+            # a plain closure would fail later and the window would never
+            # show why sign-in failed.
+            root.after(0, lambda err=e: on_done(None, err))
     threading.Thread(target=worker, daemon=True).start()
 
 

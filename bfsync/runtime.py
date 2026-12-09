@@ -43,6 +43,12 @@ class AppState:
         self.local_folder: str = ""
         self.email: str = ""
         self.needs_signin: bool = False
+        # Big deletes waiting for the person's answer (DeleteGuard.held).
+        self.held_local: int = 0
+        self.held_remote: int = 0
+        # Something only the person can fix (a missing sync folder, a full
+        # cloud): shown in the menu until it clears.
+        self.needs_you: str = ""
         self.totals: Dict[str, int] = {
             "uploaded": 0, "downloaded": 0,
             "deleted_local": 0, "deleted_remote": 0,
@@ -82,6 +88,17 @@ class AppState:
             self.needs_signin = needed
         self._emit()
 
+    def set_held(self, local: int, remote: int) -> None:
+        with self._lock:
+            self.held_local = int(local)
+            self.held_remote = int(remote)
+        self._emit()
+
+    def set_needs_you(self, message: str) -> None:
+        with self._lock:
+            self.needs_you = message or ""
+        self._emit()
+
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self.paused = paused
@@ -118,6 +135,9 @@ class AppState:
                 "local_folder": self.local_folder,
                 "email": self.email,
                 "needs_signin": self.needs_signin,
+                "held_local": self.held_local,
+                "held_remote": self.held_remote,
+                "needs_you": self.needs_you,
                 "totals": dict(self.totals),
             }
 
