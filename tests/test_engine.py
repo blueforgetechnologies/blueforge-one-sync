@@ -645,6 +645,24 @@ class HalfWritten(Base):
         st = self.sync()
         self.assertEqual(st.uploaded, 1)
 
+    def test_a_file_stamped_after_the_scan_began_waits(self):
+        """Written while a big folder was being read, or a file clock a moment
+        ahead (Windows, FAT drives): still being written, not sent half done."""
+        p = self.write("growing.mov", b"half")
+        ahead = time.time() + 2
+        os.utime(p, (ahead, ahead))
+        self.now[0] = time.time()
+        st = self.sync()
+        self.assertEqual((st.uploaded, st.deferred), (0, 1))
+
+    def test_a_file_from_a_wrong_clock_still_syncs(self):
+        p = self.write("camera.jpg", b"jpg")
+        far = time.time() + 3 * 24 * 3600          # a camera set three days ahead
+        os.utime(p, (far, far))
+        self.now[0] = time.time() + 30
+        st = self.sync()
+        self.assertEqual(st.uploaded, 1)
+
     def test_cut_download_never_leaves_a_broken_file(self):
         """1.2 wrote downloads straight into place; a cut one was then sent
         up over the good cloud copy (bug 4)."""

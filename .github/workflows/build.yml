@@ -4,6 +4,7 @@ name: Build Blueforge One Sync
 # installers to a GitHub Release (so the /download page can link them):
 #   - Blueforge-One-Sync-Setup.exe  (one-click Windows installer, Inno Setup)
 #   - Blueforge-One-Sync.dmg        (macOS disk image)
+# Both are published together, only from a version tag, only when both built.
 on:
   push:
     tags: ["v*"]
@@ -114,15 +115,12 @@ jobs:
       - name: Compile installer
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
 
-      # Only a version tag publishes. A manual run (workflow_dispatch) from a
-      # branch tests and builds but never touches a release.
-      - name: Publish installer to the Release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+      - name: Keep the installer for the release step
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          files: installer/Blueforge-One-Sync-Setup.exe
-          draft: false
+          name: windows-installer
+          path: installer/Blueforge-One-Sync-Setup.exe
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   build-macos:
@@ -178,10 +176,41 @@ jobs:
             -srcfolder dmgroot -ov -format UDZO \
             "Blueforge-One-Sync.dmg"
 
-      - name: Publish dmg to the Release
-        if: github.ref_type == 'tag'
+      - name: Keep the dmg for the release step
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: Blueforge-One-Sync.dmg
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Publishes only when BOTH builds passed, so the download page's "latest"
+  # links never point at a release that has one installer and not the other.
+  # Only a version tag publishes; a manual run from a branch tests and builds.
+  publish:
+    name: Publish the release (both installers)
+    needs: [build-windows, build-macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Both installers are here
+        run: |
+          ls -l out
+          test -s out/Blueforge-One-Sync-Setup.exe
+          test -s out/Blueforge-One-Sync.dmg
+
+      - name: Publish to the Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          files: Blueforge-One-Sync.dmg
+          files: |
+            out/Blueforge-One-Sync-Setup.exe
+            out/Blueforge-One-Sync.dmg
           draft: false
+          prerelease: false
+          make_latest: true

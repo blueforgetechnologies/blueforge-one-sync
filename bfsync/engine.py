@@ -81,6 +81,7 @@ LogFn = Callable[[str], None]
 TrashFn = Callable[[Path], None]
 
 SETTLE_SECONDS = 3.0           # a file changed this recently is still being written
+FUTURE_GRACE = 600.0           # stamped after the scan began (up to this far ahead): also busy
 MASS_DELETE_MIN = 50           # more deletes than this in ten minutes wait for the person
 MASS_DELETE_WINDOW = 600       # deletes this close together (seconds) count as one
 EMPTY_SIDE_MIN = 5             # a side that suddenly looks empty with this many synced files
@@ -372,7 +373,12 @@ class SyncEngine:
                 files[rel] = {"size": s.st_size, "mtime": s.st_mtime,
                               "ino": s.st_ino or None}
                 touched = max(s.st_mtime, s.st_ctime)
-                if 0 <= now - touched < SETTLE_SECONDS:
+                # Changed in the last few seconds, or stamped after this scan
+                # began (written while a big folder was being read, or a file
+                # clock a moment ahead, as on Windows and FAT drives): still
+                # being written. A stamp far in the future (a wrong clock) is
+                # not held forever.
+                if -FUTURE_GRACE < now - touched < SETTLE_SECONDS:
                     busy.add(rel)
         return files, dirs, busy
 
